@@ -4,7 +4,7 @@
   "description": "Convert, check and simulate project schedules in the browser. Reads Microsoft Project and Primavera P6 files. Nothing is uploaded.",
   "license": "MIT AND LGPL-2.1-or-later",
   "author": "Aniket Latpate",
-  "homepage": "https://github.com/ALatpate/xerbrij",
+  "homepage": "https://xerbrij.netlify.app",
   "repository": { "type": "git", "url": "git+https://github.com/ALatpate/xerbrij.git" },
   "keywords": ["primavera-p6", "xer", "microsoft-project", "mpp", "schedule", "critical-path", "monte-carlo", "dcma", "gantt", "project-management"],
   "type": "module",

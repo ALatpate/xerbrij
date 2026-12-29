@@ -1,5 +1,7 @@
 <p align="center"><img src="docs/banner.svg" alt="Xerbrij. Read any schedule. Trust every date." width="100%"></p>
 
+<p align="center"><a href="https://xerbrij.netlify.app"><img alt="Try the live demo" src="https://img.shields.io/badge/try_the_live_demo-xerbrij.netlify.app-22e6d0?style=for-the-badge&labelColor=6c3ff0"></a></p>
+
 <p align="center">
 <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-22e6d0?style=for-the-badge&labelColor=110826"></a>
 <img alt="Runs in the browser" src="https://img.shields.io/badge/runs_in-your_browser-8b5cff?style=for-the-badge&labelColor=110826">
@@ -46,7 +48,9 @@ That heavy part is written in [Blood](https://github.com/anomalyco/blood), a new
 
 ## Try it
 
-You need [Node.js](https://nodejs.org) 20 or newer.
+**In your browser:** open [xerbrij.netlify.app](https://xerbrij.netlify.app) and pick one of the sample questions on the home page.
+
+**On your own computer:** you need [Node.js](https://nodejs.org) 20 or newer.
 
 ```bash
 git clone https://github.com/ALatpate/xerbrij.git
