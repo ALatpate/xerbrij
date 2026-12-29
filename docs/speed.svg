@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 250" role="img" aria-label="Time for 5,000 full date calculations: JavaScript 374 milliseconds, Blood 99 milliseconds">
+<style>text{font-family:Segoe UI,Helvetica,Arial,sans-serif;fill:#fff}.r{animation:g 6s cubic-bezier(.2,.8,.2,1) infinite}@keyframes g{0%{transform:scaleX(0)}18%,100%{transform:scaleX(1)}}@media(prefers-reduced-motion:reduce){.r{animation:none}}</style>
+<rect width="880" height="250" rx="16" fill="#110826"/><text x="32" y="46" font-size="20" font-weight="700">5,000 full date calculations</text><text x="32" y="72" font-size="14" style="fill:#c9c1e6">Sample programme, 119 activities. Milliseconds, middle of five runs in Chrome.</text>
+<text x="32" y="126" font-size="15">JavaScript</text><rect class="r" x="130" y="102" width="620" height="38" rx="4" fill="#7b6bb8" style="transform-origin:130px 0"/><text x="764" y="127" font-size="17" font-weight="700">374</text>
+<text x="32" y="188" font-size="15">Blood</text><rect class="r" x="130" y="164" width="164" height="38" rx="4" fill="#22e6d0" style="transform-origin:130px 0"/><text x="308" y="189" font-size="17" font-weight="700">99</text></svg>

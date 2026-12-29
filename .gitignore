@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-test/
+.DS_Store
+
+# Real programmes do not belong in this repository. The samples are invented.
+*.xer
+*.mpp
+*.mpt
+*.mpx
+!public/samples/*.xer

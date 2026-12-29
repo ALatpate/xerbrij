@@ -1,0 +1,560 @@
+/// The schedule simulation, as a WebAssembly test kernel. Line for line the same steps as flat.mjs.
+namespace sim
+
+const NONE: u32 = 0xffff_ffff
+const DAY: f64 = 86400000.0
+const MIN: f64 = 60000.0
+
+@derive(Copy)
+priv struct Cal { cum: u64, dr: u64, lo: f64, nd: u64, rate: f64 }
+
+@derive(Copy)
+priv struct Hit { k: u64, x: f64 }
+
+@inline
+priv fn max2(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+@inline
+priv fn min2(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+@inline
+priv fn cal(ci: u64, caln: [u32], cum: [f64], lo: f64, nd: u64) -> Cal {
+    let c: u64 = caln[2 * ci].to_u64()
+    Cal { cum: c, dr: caln[2 * ci + 1].to_u64(), lo: lo, nd: nd, rate: nd.to_f64() / (cum[c + nd] - cum[c]) }
+}
+
+/// The day and minute of an instant. Stops if the instant is outside the calendar that was passed in.
+@inline
+priv fn at(c: Cal, t: f64) -> Hit {
+    let day: f64 = std.f64.floor(t / DAY)
+    let k: f64 = day - c.lo
+    assert k >= 0.0 && k < c.nd.to_f64()
+    Hit { k: k.to_u64(), x: (t - day * DAY) / MIN }
+}
+
+@inline
+priv fn work_at(c: Cal, cum: [f64], dr: [u32], rg: [f64], h: Hit) -> f64 {
+    let o: f64 = cum[c.cum + h.k]
+    let j: u64 = dr[c.dr + h.k].to_u64()
+    let e: u64 = dr[c.dr + h.k + 1].to_u64()
+    while j < e {
+        o += max2(0.0, min2(rg[2 * j + 1], h.x) - rg[2 * j])
+        j += 1
+    }
+    o
+}
+
+priv fn to_w(c: Cal, cum: [f64], dr: [u32], rg: [f64], t: f64) -> f64 { work_at(c, cum, dr, rg, at(c, t)) }
+
+@inline
+priv fn in_w(c: Cal, dr: [u32], rg: [f64], h: Hit) -> bool {
+    let j: u64 = dr[c.dr + h.k].to_u64()
+    let e: u64 = dr[c.dr + h.k + 1].to_u64()
+    while j < e {
+        if rg[2 * j] <= h.x && h.x < rg[2 * j + 1] { return true }
+        j += 1
+    }
+    false
+}
+
+@inline
+priv fn ends_in(c: Cal, dr: [u32], rg: [f64], h: Hit) -> bool {
+    let j: u64 = dr[c.dr + h.k].to_u64()
+    let e: u64 = dr[c.dr + h.k + 1].to_u64()
+    while j < e {
+        if rg[2 * j] < h.x && h.x <= rg[2 * j + 1] { return true }
+        j += 1
+    }
+    false
+}
+
+priv fn next_start(c: Cal, dr: [u32], rg: [f64], k: u64) -> f64 {
+    let q: u64 = k + 1
+    while q < c.nd && dr[c.dr + q + 1] == dr[c.dr + q] { q += 1 }
+    assert q < c.nd
+    (c.lo + q.to_f64()) * DAY + rg[2 * dr[c.dr + q].to_u64()] * MIN
+}
+
+priv fn prev_end(c: Cal, dr: [u32], rg: [f64], k: u64) -> f64 {
+    assert k > 0
+    let q: u64 = k - 1
+    while q > 0 && dr[c.dr + q + 1] == dr[c.dr + q] { q -= 1 }
+    assert dr[c.dr + q + 1] != dr[c.dr + q]
+    (c.lo + q.to_f64()) * DAY + rg[2 * dr[c.dr + q + 1].to_u64() - 1] * MIN
+}
+
+/// The instant at which `w` minutes of work are done. `near` is a day close to the answer, so the search is a short walk.
+priv fn from_w(c: Cal, cum: [f64], dr: [u32], rg: [f64], w: f64, end: bool, near: f64) -> f64 {
+    assert w < cum[c.cum + c.nd] && (w > cum[c.cum] || (w == cum[c.cum] && !end))
+    let i: u64 = min2(max2(near, 0.0), c.nd.to_f64()).to_u64()
+    if end {
+        while cum[c.cum + i] >= w { i -= 1 }
+        while cum[c.cum + i + 1] < w { i += 1 }
+    } else {
+        while cum[c.cum + i] > w { i -= 1 }
+        while cum[c.cum + i + 1] <= w { i += 1 }
+    }
+    let base: f64 = (c.lo + i.to_f64()) * DAY
+    let u: f64 = w - cum[c.cum + i]
+    let j: u64 = dr[c.dr + i].to_u64()
+    let e: u64 = dr[c.dr + i + 1].to_u64()
+    while j < e {
+        let a: f64 = rg[2 * j]
+        let p: f64 = rg[2 * j + 1]
+        let g: f64 = p - a
+        if u < g - 0.000000001 { return base + (a + u) * MIN }
+        if u - g <= 0.000000001 {
+            if end { return base + p * MIN }
+            if j + 1 < e { return base + rg[2 * j + 2] * MIN }
+            return next_start(c, dr, rg, i)
+        }
+        u -= g
+        j += 1
+    }
+    if end { prev_end(c, dr, rg, i + 1) } else { next_start(c, dr, rg, i) }
+}
+
+priv fn add_h(c: Cal, cum: [f64], dr: [u32], rg: [f64], t: f64, h: f64) -> f64 {
+    let i: f64 = std.f64.floor(h * 60.0 * 1000000.0 + 0.5) / 1000000.0
+    if i == 0.0 { return t }
+    let p: Hit = at(c, t)
+    from_w(c, cum, dr, rg, work_at(c, cum, dr, rg, p) + i, i > 0.0, p.k.to_f64() + i * c.rate)
+}
+
+@inline
+priv fn nws(c: Cal, cum: [f64], dr: [u32], rg: [f64], t: f64) -> f64 {
+    let p: Hit = at(c, t)
+    if in_w(c, dr, rg, p) { t } else { from_w(c, cum, dr, rg, work_at(c, cum, dr, rg, p), false, p.k.to_f64()) }
+}
+
+@inline
+priv fn pwe(c: Cal, cum: [f64], dr: [u32], rg: [f64], t: f64) -> f64 {
+    let p: Hit = at(c, t)
+    if ends_in(c, dr, rg, p) { t } else { from_w(c, cum, dr, rg, work_at(c, cum, dr, rg, p), true, p.k.to_f64()) }
+}
+
+@inline
+priv fn early(c: Cal, cum: [f64], dr: [u32], rg: [f64], t: f64) -> f64 {
+    if in_w(c, dr, rg, at(c, t - MIN)) { t } else { nws(c, cum, dr, rg, t) }
+}
+
+@overflow(wrap)
+@inline
+priv fn rnd(mut s: u32) -> f64 {
+    s = s + 0x6d2b_79f5
+    let t: u32 = (s ^ (s >> 15)) * (1 | s)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+priv fn norm(mut s: u32) -> f64 {
+    let u: f64 = max2(0.000000000001, rnd(mut s))
+    let v: f64 = rnd(mut s)
+    std.f64.sqrt(-2.0 * std.f64.ln(u)) * std.f64.cos(6.283185307179586 * v)
+}
+
+/// One forward pass: early start, early finish and driving predecessor of every activity for the durations in `dd_`.
+@inline
+priv fn forward(order: [u32], node: [u32], nf: [f64], link: [u32], lag: [f64], caln: [u32], cum: [f64], dr: [u32], rg: [f64], dd: f64, lo: f64, nd: u64, dd_: [f64], mut rs: [f64], mut re: [f64], mut drv: [u32]) {
+    let n: u64 = order.len()
+    let ninf: f64 = std.f64.NEG_INFINITY
+    for x in 0..n {
+        let i: u64 = order[x].to_u64()
+        let a: u64 = i * 6
+        let o: u64 = i * 11
+        let st: u32 = node[a]
+        let mil: u32 = node[a + 1]
+        let ci: u64 = node[a + 2].to_u64()
+        let kind: u32 = node[a + 3]
+        if kind == 1 {
+            rs[i] = std.f64.NAN
+            re[i] = std.f64.NAN
+            drv[i] = NONE
+            continue
+        }
+        let c: Cal = cal(ci, caln, cum, lo, nd)
+        // Microsoft Project rules: 2 = normal task, 3 = dates that stay as they are
+        if kind == 3 {
+            rs[i] = nf[o + 6]
+            re[i] = nf[o + 8]
+            drv[i] = NONE
+            continue
+        }
+        if kind == 2 {
+            let y: f64 = max2(0.0, dd_[i])
+            if st == 1 {
+                let j: f64 = max2(nf[o + 6], dd)
+                rs[i] = nf[o + 6]
+                re[i] = if y > 0.0 { add_h(c, cum, dr, rg, nws(c, cum, dr, rg, j), y) } else { pwe(c, cum, dr, rg, j) }
+                drv[i] = NONE
+                continue
+            }
+            let v: f64 = ninf
+            let dv: u32 = NONE
+            let l: u64 = node[a + 4].to_u64()
+            let le: u64 = node[a + 5].to_u64()
+            while l < le {
+                let p: u32 = link[3 * l]
+                let t: u32 = link[3 * l + 1]
+                let ps: f64 = rs[p.to_u64()]
+                let pe: f64 = re[p.to_u64()]
+                if ps - ps == 0.0 && pe - pe == 0.0 {
+                    let g: f64 = lag[l]
+                    let q: f64 = if t == 0 || t == 2 { pe } else { ps }
+                    if g != 0.0 { q = add_h(c, cum, dr, rg, q, g) }
+                    if t >= 2 && y > 0.0 { q = add_h(c, cum, dr, rg, q, -y) }
+                    if q > v {
+                        v = q
+                        dv = p
+                    }
+                }
+                l += 1
+            }
+            let v0: f64 = v
+            if v < dd { v = dd }
+            let ty: f64 = nf[o + 5]
+            let cd: f64 = nf[o + 6]
+            if (ty == 4.0 || ty == 2.0) && cd > v { v = cd }
+            if ty == 2.0 { v = cd }
+            if ty == 6.0 || ty == 3.0 {
+                let q: f64 = if y > 0.0 { add_h(c, cum, dr, rg, cd, -y) } else { cd }
+                if ty == 3.0 || q > v { v = q }
+            }
+            if v != v0 { dv = NONE }
+            if nf[o + 4] > v {
+                v = nf[o + 4]
+                dv = NONE
+            }
+            drv[i] = dv
+            if y > 0.0 {
+                let q: f64 = nws(c, cum, dr, rg, v)
+                rs[i] = q
+                re[i] = add_h(c, cum, dr, rg, q, y)
+            } else {
+                let q: f64 = if mil == 2 { pwe(c, cum, dr, rg, v) } else { nws(c, cum, dr, rg, v) }
+                rs[i] = q
+                re[i] = q
+            }
+            continue
+        }
+        let done: bool = st == 2
+        let r: f64 = if done { 0.0 } else { max2(0.0, dd_[i]) }
+        let start: f64 = ninf
+        let fin: f64 = ninf
+        let ds: u32 = NONE
+        let df: u32 = NONE
+        let l: u64 = node[a + 4].to_u64()
+        let le: u64 = node[a + 5].to_u64()
+        while l < le {
+            let p: u32 = link[3 * l]
+            let t: u32 = link[3 * l + 1]
+            let b: f64 = if t == 0 || t == 2 { re[p.to_u64()] } else { rs[p.to_u64()] }
+            if b - b == 0.0 {
+                let g: f64 = lag[l]
+                let d: f64 = b
+                if g != 0.0 {
+                    let li: u64 = link[3 * l + 2].to_u64()
+                    let lc: Cal = cal(li, caln, cum, lo, nd)
+                    d = add_h(lc, cum, dr, rg, b, g)
+                }
+                if t < 2 {
+                    if d > start {
+                        start = d
+                        ds = p
+                    }
+                } else {
+                    let e: f64 = if done { d } else { early(c, cum, dr, rg, d) }
+                    if e > fin {
+                        fin = e
+                        df = p
+                    }
+                }
+            }
+            l += 1
+        }
+        let e: f64 = max2(dd, start)
+        let ffd: bool = false
+        if fin > ninf {
+            let q: f64 = if r != 0.0 { add_h(c, cum, dr, rg, fin, -r) } else { fin }
+            if q > start {
+                e = max2(dd, q)
+                ffd = true
+            }
+        }
+        let e0: f64 = e
+        let pinned: bool = false
+        let pv: f64 = 0.0
+        let j: u64 = 5
+        while j < 9 {
+            let ty: f64 = nf[o + j]
+            if ty != 0.0 {
+                let dt: f64 = nf[o + j + 1]
+                let by_start: bool = ty == 1.0 || ty == 3.0
+                let q: f64 = if by_start { dt } else { early(c, cum, dr, rg, dt) }
+                if !by_start && r != 0.0 { q = add_h(c, cum, dr, rg, q, -r) }
+                q = if mil == 2 { early(c, cum, dr, rg, q) } else { nws(c, cum, dr, rg, q) }
+                if ty > 2.0 {
+                    pinned = true
+                    pv = q
+                } else {
+                    if q > e {
+                        e = q
+                        ffd = false
+                    }
+                }
+            }
+            j += 2
+        }
+        if pinned {
+            e = max2(pv, dd)
+            ffd = false
+        }
+        if nf[o + 9] > e { e = nf[o + 9] }
+        let dv: u32 = if e > e0 || (e == dd && !(start >= dd || ffd)) { NONE } else { if ffd { df } else { ds } }
+        if nf[o + 4] > e && st == 0 {
+            e = nf[o + 4]
+            dv = NONE
+            ffd = false
+        }
+        drv[i] = dv
+        if r == 0.0 {
+            let q: f64 = if done { e } else { if mil == 2 { early(c, cum, dr, rg, e) } else { nws(c, cum, dr, rg, e) } }
+            rs[i] = q
+            re[i] = q
+        } else {
+            let q: f64 = nws(c, cum, dr, rg, e)
+            rs[i] = q
+            re[i] = add_h(c, cum, dr, rg, q, r)
+        }
+        if ffd && re[i] < fin && !done {
+            let gap: f64 = (to_w(c, cum, dr, rg, fin) - to_w(c, cum, dr, rg, re[i])) / 60.0
+            if std.f64.floor(gap * 1000000.0 + 0.5) == 0.0 {
+                re[i] = fin
+                if r == 0.0 && mil != 0 { rs[i] = fin }
+            }
+        }
+    }
+}
+
+/// One call runs `runs` simulations. All arrays belong to the caller.
+@export("xb_sim")
+pub fn xb_sim(order: [u32], node: [u32], nf: [f64], link: [u32], lag: [f64], caln: [u32], cum: [f64], dr: [u32], rg: [f64], tgt: [u32], ms: [u32], pin: [u32], conf: [f64], runs: u32, seed: u32, mut out: [f64], mut hit: [u32], mut add: [f64], mut ok: [u32], mut dd_: [f64], mut rs: [f64], mut re: [f64], mut drv: [u32]) -> u32 {
+    let n: u64 = order.len()
+    let rr: u64 = runs.to_u64()
+    let dd: f64 = conf[0]
+    let cr: f64 = conf[1]
+    let ur: f64 = conf[2]
+    let lo: f64 = conf[3]
+    let nd: u64 = conf[4].to_u64()
+    let s: u32 = seed
+    let k: u64 = 0
+    while k < rr {
+        let z: f64 = norm(mut s)
+        for i in 0..n {
+            let o: u64 = i * 11
+            if nf[o + 3] != 0.0 {
+                dd_[i] = nf[o] * std.f64.exp(nf[o + 1] + nf[o + 2] * (cr * z + ur * norm(mut s))) + nf[o + 10]
+            } else { dd_[i] = nf[o] }
+        }
+        forward(order, node, nf, link, lag, caln, cum, dr, rg, dd, lo, nd, dd_, mut rs, mut re, mut drv)
+        for j in 0..ms.len() { out[j * rr + k] = re[ms[j].to_u64()] }
+        for j in 0..pin.len() {
+            if rs[pin[j].to_u64()] <= conf[5 + j] + MIN { ok[j] = ok[j] + 1 }
+        }
+        for j in 0..tgt.len() {
+            let i: u32 = tgt[j]
+            let g: u64 = 0
+            while i != NONE && g < n {
+                let q: u64 = i.to_u64()
+                hit[j * n + q] = hit[j * n + q] + 1
+                let v: f64 = dd_[q] - nf[q * 11]
+                if v > 0.0 { add[j * n + q] = add[j * n + q] + v }
+                i = drv[q]
+                g += 1
+            }
+        }
+        k += 1
+    }
+    s
+}
+
+@inline
+priv fn fin(x: f64) -> bool { x - x == 0.0 }
+
+@inline
+priv fn hours(c: Cal, cum: [f64], dr: [u32], rg: [f64], a: f64, b: f64) -> f64 {
+    if !fin(a) || !fin(b) { return std.f64.NAN }
+    std.f64.floor((to_w(c, cum, dr, rg, b) - to_w(c, cum, dr, rg, a)) / 60.0 * 1000000.0 + 0.5) / 1000000.0
+}
+
+@inline
+priv fn late(c: Cal, cum: [f64], dr: [u32], rg: [f64], t: f64) -> f64 {
+    if in_w(c, dr, rg, at(c, t)) { t } else { pwe(c, cum, dr, rg, t) }
+}
+
+/// Dates and total float of every activity for one set of durations.
+/// `bn` per activity: first link, last link, first span link, last span link, flags (1 fixed start, 2 fixed finish).
+/// `bl` per link to a successor: successor, type, calendar, lag mode (0 none, 1 back, 2 lead).
+/// `bf` per activity: fixed start, fixed finish, limit 1 type and date, limit 2 type and date.
+/// `sl`, `sf` are the links that set the span of level-of-effort activities. `cf`: P6 rules, must finish, float type, finish when all is done.
+@export("xb_dates")
+pub fn xb_dates(order: [u32], node: [u32], nf: [f64], link: [u32], lag: [f64], caln: [u32], cum: [f64], dr: [u32], rg: [f64], bn: [u32], bl: [u32], bg: [f64], bf: [f64], sl: [u32], sf: [f64], conf: [f64], cf: [f64], dur: [f64], mut rs: [f64], mut re: [f64], mut drv: [u32], mut ls: [f64], mut lf: [f64], mut tf: [f64], mut es: [f64], mut ef: [f64]) -> f64 {
+    let n: u64 = order.len()
+    let dd: f64 = conf[0]
+    let lo: f64 = conf[3]
+    let nd: u64 = conf[4].to_u64()
+    let ninf: f64 = std.f64.NEG_INFINITY
+    let inf: f64 = std.f64.INFINITY
+    let p6: bool = cf[0] == 1.0
+    forward(order, node, nf, link, lag, caln, cum, dr, rg, dd, lo, nd, dur, mut rs, mut re, mut drv)
+    let end: f64 = ninf
+    for i in 0..n {
+        if (!p6 || node[6 * i] != 2) && fin(re[i]) && re[i] > end { end = re[i] }
+    }
+    if end == ninf { end = cf[3] }
+    for i in 0..n {
+        let a: u64 = 5 * i
+        if p6 && node[6 * i + 3] == 1 {
+            let u: f64 = inf
+            let v: f64 = ninf
+            let l: u64 = bn[a + 2].to_u64()
+            while l < bn[a + 3].to_u64() {
+                let o: u64 = sl[2 * l].to_u64()
+                let k: u32 = sl[2 * l + 1]
+                let x: f64 = if k == 0 || k == 2 || k == 5 { re[o] } else { rs[o] }
+                if k < 2 {
+                    if x < u { u = if sf[l] == sf[l] { sf[l] } else { x } }
+                } else {
+                    if k != 3 && x > v { v = x }
+                }
+                l += 1
+            }
+            let s0: f64 = if fin(u) { u } else { nf[11 * i + 6] }
+            rs[i] = s0
+            let f0: f64 = nf[11 * i + 8]
+            re[i] = if fin(v) && v >= s0 { v } else { if f0 != f0 || s0 != s0 { s0 } else { max2(s0, f0) } }
+        }
+        let fl: u32 = bn[a + 4]
+        es[i] = if fl % 2 == 1 { bf[6 * i] } else { rs[i] }
+        ef[i] = if fl >= 2 { bf[6 * i + 1] } else { re[i] }
+    }
+    let lim: f64 = if p6 && fin(cf[1]) { cf[1] } else { end }
+    let x: u64 = n
+    while x > 0 {
+        x -= 1
+        let i: u64 = order[x].to_u64()
+        let a: u64 = 5 * i
+        let st: u32 = node[6 * i]
+        let mil: u32 = node[6 * i + 1]
+        let c: Cal = cal(node[6 * i + 2].to_u64(), caln, cum, lo, nd)
+        let done: bool = st == 2
+        ls[i] = std.f64.NAN
+        lf[i] = std.f64.NAN
+        if p6 && node[6 * i + 3] == 1 {
+            lf[i] = re[i]
+            ls[i] = rs[i]
+            continue
+        }
+        if !p6 && done {
+            ls[i] = rs[i]
+            lf[i] = re[i]
+            continue
+        }
+        let r: f64 = if done { 0.0 } else { max2(0.0, dur[i]) }
+        let e: f64 = if fin(lim) { lim } else { re[i] }
+        let sm: f64 = inf
+        let l: u64 = bn[a].to_u64()
+        let le: u64 = bn[a + 1].to_u64()
+        while l < le {
+            let o: u64 = bl[4 * l].to_u64()
+            let t: u32 = bl[4 * l + 1]
+            let mode: u32 = bl[4 * l + 3]
+            let b: f64 = if t >= 2 { lf[o] } else { ls[o] }
+            if fin(b) && (p6 || fin(if t >= 2 { ls[o] } else { lf[o] })) {
+                let d: f64 = b
+                if mode != 0 {
+                    let lc: Cal = cal(bl[4 * l + 2].to_u64(), caln, cum, lo, nd)
+                    if mode == 1 { d = add_h(lc, cum, dr, rg, b, -bg[l]) } else {
+                        let h: Hit = at(lc, b)
+                        let g: f64 = std.f64.floor(bg[l] * 60.0 * 1000000.0 + 0.5) / 1000000.0
+                        d = from_w(lc, cum, dr, rg, work_at(lc, cum, dr, rg, h) - g, false, h.k.to_f64() - g * lc.rate)
+                    }
+                }
+                if t == 0 || t == 2 {
+                    if d < e { e = d }
+                } else {
+                    if p6 {
+                        if !done { d = late(c, cum, dr, rg, d) }
+                        if d < sm { sm = d }
+                    } else {
+                        if r > 0.0 { d = add_h(c, cum, dr, rg, d, r) }
+                        if d < e { e = d }
+                    }
+                }
+            }
+            l += 1
+        }
+        if p6 {
+            if sm < inf {
+                let d: f64 = if r != 0.0 { add_h(c, cum, dr, rg, sm, r) } else { sm }
+                if d < e { e = d }
+            }
+            let pinned: bool = false
+            let pv: f64 = 0.0
+            let j: u64 = 2
+            while j < 6 {
+                let ty: f64 = bf[6 * i + j]
+                if ty != 0.0 {
+                    let v: f64 = bf[6 * i + j + 1]
+                    if (ty == 1.0 || ty == 3.0) && r != 0.0 { v = add_h(c, cum, dr, rg, v, r) }
+                    if ty > 2.0 {
+                        pinned = true
+                        pv = if v < lim { v } else { lim }
+                    } else {
+                        if v < e { e = v }
+                    }
+                }
+                j += 2
+            }
+            if pinned { e = pv }
+            if !fin(e) { continue }
+            if !done { e = if mil == 1 { late(c, cum, dr, rg, e) } else { pwe(c, cum, dr, rg, e) } }
+            lf[i] = e
+            let q: f64 = if r != 0.0 { add_h(c, cum, dr, rg, e, -r) } else { e }
+            if !done && q > sm && hours(c, cum, dr, rg, sm, q) == 0.0 { q = sm }
+            ls[i] = q
+        } else {
+            let ty: f64 = bf[6 * i + 2]
+            let cd: f64 = bf[6 * i + 3]
+            if (ty == 7.0 || ty == 3.0) && cd < e { e = cd }
+            if ty == 5.0 || ty == 2.0 {
+                let q: f64 = if r > 0.0 { add_h(c, cum, dr, rg, cd, r) } else { cd }
+                if ty == 2.0 || q < e { e = q }
+            }
+            if ty == 3.0 { e = cd }
+            if bf[6 * i + 4] != 0.0 && bf[6 * i + 5] < e { e = bf[6 * i + 5] }
+            if !fin(e) { continue }
+            let q: f64 = nws(c, cum, dr, rg, e)
+            let g: f64 = pwe(c, cum, dr, rg, e)
+            if q == e && g != e { e = g }
+            lf[i] = e
+            ls[i] = if r > 0.0 { add_h(c, cum, dr, rg, e, -r) } else { e }
+        }
+    }
+    for i in 0..n {
+        if node[6 * i] == 2 {
+            tf[i] = 0.0
+            ls[i] = es[i]
+            lf[i] = ef[i]
+            continue
+        }
+        let c: Cal = cal(node[6 * i + 2].to_u64(), caln, cum, lo, nd)
+        if !p6 {
+            tf[i] = if fin(rs[i]) { hours(c, cum, dr, rg, re[i], lf[i]) } else { std.f64.NAN }
+            continue
+        }
+        let b: f64 = if cf[2] == 1.0 { 0.0 } else { hours(c, cum, dr, rg, re[i], lf[i]) }
+        let a: f64 = if cf[2] == 0.0 { 0.0 } else { hours(c, cum, dr, rg, rs[i], ls[i]) }
+        tf[i] = if cf[2] == 0.0 { b } else { if cf[2] == 1.0 || a < b { a } else { b } }
+    }
+    end
+}
